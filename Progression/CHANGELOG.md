@@ -1,6 +1,10 @@
+## 1.0.1
+
+* Update for game version 1.0.30. Just, why? Sigh. Report any weird issues if you see them please.
+
 ## 1.0.0
 
-* Release for game version 1.0.7
+* Release for game version 1.0.7.
 * New content will be evaluated and added in a future update!
 
 ## 0.3.14
