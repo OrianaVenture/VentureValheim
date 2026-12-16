@@ -1,18 +1,17 @@
 ﻿using BepInEx;
 using HarmonyLib;
+using Jotunn;
 using System.Collections;
 using System.Collections.Generic;
+using System.Reflection.Emit;
 using UnityEngine;
 
 namespace VentureValheim.Progression;
 
 public partial class KeyManager
 {
-    public static Dictionary<string, string> SpawnSystemListWithKeys = new Dictionary<string, string>();
+    public const string ZDOVar_SPAWNKEY = "VV_WAP_ReqKey";
 
-    /// <summary>
-    /// Destroy night spawns if the hosting player does not have the appropriate keys.
-    /// </summary>
     [HarmonyPatch(typeof(Character), nameof(Character.Awake))]
     private static class Patch_Character_Awake
     {
@@ -23,36 +22,51 @@ public partial class KeyManager
                 return;
             }
 
-            __instance.gameObject.AddComponent<ProgressionSpawnWatcher>();
+            ProgressionSpawnWatcher watcher = __instance.gameObject.GetOrAddComponent<ProgressionSpawnWatcher>();
         }
     }
 
-    [HarmonyPatch(typeof(SpawnSystem), nameof(SpawnSystem.Awake))]
-    public static class Patch_SpawnSystem_Awake
+    [HarmonyPatch(typeof(SpawnSystem), nameof(SpawnSystem.Spawn))]
+    public static class Patch_SpawnSystem_Spawn
     {
-        private static void Postfix(SpawnSystem __instance)
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
         {
-            foreach (SpawnSystemList list in __instance.m_spawnLists)
+            return new CodeMatcher(instructions)
+                .MatchForward(useEnd: true,
+                    new CodeMatch(OpCodes.Ldarg_1),
+                    new CodeMatch(OpCodes.Ldfld,
+                        AccessTools.Field(typeof(SpawnSystem.SpawnData), nameof(SpawnSystem.SpawnData.m_prefab))),
+                    new CodeMatch(OpCodes.Ldarg_2),
+                    new CodeMatch(OpCodes.Call),
+                    new CodeMatch(OpCodes.Call), // Cannot match method here when writing
+                    new CodeMatch(OpCodes.Stloc_0))
+                .ThrowIfInvalid("Could not patch SpawnSystem.Spawn")
+                .Advance(1)
+                .InsertAndAdvance(new CodeInstruction(OpCodes.Ldloc_0)) // gameObject
+                .InsertAndAdvance(new CodeInstruction(OpCodes.Ldarg_1)) // critter
+                .InsertAndAdvance(new CodeInstruction(OpCodes.Ldfld,
+                    AccessTools.Field(typeof(SpawnSystem.SpawnData), nameof(SpawnSystem.SpawnData.m_requiredGlobalKey))))
+                .InsertAndAdvance(Transpilers.EmitDelegate(AddWatcher))
+                .InstructionEnumeration();
+        }
+
+        private static void AddWatcher(GameObject creature, string requiredKey)
+        {
+            if (creature != null && !requiredKey.IsNullOrWhiteSpace())
             {
-                foreach (SpawnSystem.SpawnData data in list.m_spawners)
-                {
-                    if (data != null &&
-                        data.m_spawnAtNight &&
-                        !data.m_requiredGlobalKey.IsNullOrWhiteSpace() &&
-                        !SpawnSystemListWithKeys.ContainsKey(data.m_prefab.name))
-                    {
-                        ProgressionPlugin.VentureProgressionLogger.LogDebug(
-                            $"Tracking night spawn table entry: {data.m_prefab.name} with key {data.m_requiredGlobalKey}");
-                        SpawnSystemListWithKeys.Add(data.m_prefab.name, data.m_requiredGlobalKey);
-                    }
-                }
+                ProgressionSpawnWatcher watcher = creature.GetOrAddComponent<ProgressionSpawnWatcher>();
+                watcher.RequiredKey = requiredKey;
             }
         }
     }
 }
 
+/// <summary>
+/// Destroy high level spawns if the hosting player does not have the appropriate keys.
+/// </summary>
 public class ProgressionSpawnWatcher : MonoBehaviour
 {
+    public string RequiredKey;
     IEnumerator checkerCoroutine;
 
     public void Start()
@@ -67,7 +81,7 @@ public class ProgressionSpawnWatcher : MonoBehaviour
         yield return null;
 
         Character character = gameObject.GetComponent<Character>();
-        if (character == null || !character.m_nview.IsValid())
+        if (character == null || !character.m_nview.IsValid() || !character.TryGetComponent<MonsterAI>(out MonsterAI ai))
         {
             yield break;
         }
@@ -86,19 +100,27 @@ public class ProgressionSpawnWatcher : MonoBehaviour
             yield return new WaitForSeconds(1);
         }
 
-        string prefabName = Utils.GetPrefabName(character.name);
-        if (!KeyManager.SpawnSystemListWithKeys.ContainsKey(prefabName) ||
-            !character.TryGetComponent<MonsterAI>(out MonsterAI ai))
+        if (RequiredKey == null)
+        {
+            // This was loaded, not freshly spawned, grab key from zdo storage.
+            RequiredKey = character.m_nview.GetZDO().GetString(KeyManager.ZDOVar_SPAWNKEY);
+        }
+
+        if (RequiredKey.IsNullOrWhiteSpace())
         {
             yield break;
         }
 
-        if (ai.DespawnInDay() && !KeyManager.Instance.HasKey(KeyManager.SpawnSystemListWithKeys[prefabName]))
+        if (!KeyManager.Instance.HasKey(RequiredKey))
         {
             ProgressionPlugin.VentureProgressionLogger.LogDebug(
-                $"Destroying high level night spawn {prefabName}");
-
+                $"Destroying high level spawn: {character.name}");
             ai.MoveAwayAndDespawn(0f, false);
+        }
+        else
+        {
+            // Record key for future
+            character.m_nview.GetZDO().Set(KeyManager.ZDOVar_SPAWNKEY, RequiredKey);
         }
 
         yield return null;

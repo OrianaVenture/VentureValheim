@@ -1,3 +1,7 @@
+## 1.1.0
+
+* Reworked high level spawn cleanup. Will no longer delete valid mobs in their own biomes and now works on daytime spawns if applicable. Only applies to mobs spawned with this update (or newer).
+
 ## 1.0.1
 
 * Update for game version 1.0.30. Just, why? Sigh. Report any weird issues if you see them please.
