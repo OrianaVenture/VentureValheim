@@ -1,3 +1,7 @@
+## 1.1.1
+
+* Fixed incorrect packaging, 1.1.0 had no plugin (super sorry!)
+
 ## 1.1.0
 
 * Reworked high level spawn cleanup. Will no longer delete valid mobs in their own biomes and now works on daytime spawns if applicable. Only applies to mobs spawned with this update (or newer).
